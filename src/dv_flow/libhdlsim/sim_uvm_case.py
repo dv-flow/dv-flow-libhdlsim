@@ -70,7 +70,8 @@ class UVMCaseMixin:
         name = getattr(input.params, "name", "") or testname or input.name
 
         # Same TestResult as the split SimRun+SimCheck path.
-        tr = mk_test_result(ctxt, parsed, srr, name, testname)
+        tr = mk_test_result(ctxt, parsed, srr, name, testname,
+                            log_path=log_path, task=input.name, rundir=self.rundir)
         tr.run_status = run_status
 
         if not parsed["passed"]:

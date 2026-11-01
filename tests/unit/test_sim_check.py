@@ -155,7 +155,8 @@ def test_suite_report_all_pass(tmpdir):
     out = asyncio.run(SimSuiteReport(ctxt, inp))
     assert out.status == 0
     sr = out.output[0]
-    assert (sr.total, sr.passed, sr.failed, sr.errored) == (2, 2, 0, 0)
+    assert (sr.total, sr.npassed, sr.failed, sr.errored) == (2, 2, 0, 0)
+    assert sr.passed is True and sr.status == "pass" and sr.counts["pass"] == 2
 
 
 def test_suite_report_gates_on_failure(tmpdir):
@@ -168,7 +169,8 @@ def test_suite_report_gates_on_failure(tmpdir):
     # Nonzero gate iff any case did not pass.
     assert out.status == 1
     sr = out.output[0]
-    assert (sr.total, sr.passed, sr.failed, sr.errored) == (3, 1, 1, 1)
+    assert (sr.total, sr.npassed, sr.failed, sr.errored) == (3, 1, 1, 1)
+    assert sr.passed is False and sr.status == "timeout"   # worst case
     # every case is still present in the roll-up
     assert len(sr.results) == 3
 
@@ -205,7 +207,9 @@ def test_suite_report_writes_junit(tmpdir):
     assert root.get("tests") == "3"
     assert root.get("failures") == "1"
     assert root.get("errors") == "1"
-    names = sorted(tc.get("name") for tc in root.findall("testcase"))
+    # std renderer: <testsuites> wrapping one <testsuite> per suite
+    assert root.tag == "testsuites"
+    names = sorted(tc.get("name") for tc in root.iter("testcase"))
     assert names == ["bad", "dead", "ok"]
     assert any(a.filetype == "junitXml" for a in out.output
                if hasattr(a, "filetype"))
@@ -399,11 +403,10 @@ def test_ctrf_carries_seed_and_metrics(tmpdir):
 
     doc = _ctrf(tmpdir)
     t = doc["results"]["tests"][0]
-    # The reproduction handles are in the message a CI view shows unexpanded...
-    assert "seed=4242" in t["message"] and "sim=vlt" in t["message"]
-    # ...and in `extra` for anything that reads the file.
-    assert t["extra"]["seed"] == 4242
-    assert t["extra"]["simtime"] == "608us"
+    # The reproduction handles are in `extra` (the std CTRF renderer keeps the
+    # message to the headline and the failing checks).
+    assert t["extra"]["seed"] == 4242 and t["extra"]["sim"] == "vlt"
+    assert t["extra"]["simtime"] == 608.0
     assert t["duration"] == 1500
     summary = doc["results"]["summary"]
     assert summary["stop"] - summary["start"] == 2000
@@ -524,7 +527,7 @@ def test_suite_with_an_assertion_only_failure(tmpdir):
     out = asyncio.run(SimSuiteReport(ctxt, inp))
     assert out.status == 1
     sr = out.output[0]
-    assert (sr.total, sr.passed, sr.failed, sr.errored) == (2, 1, 1, 0)
+    assert (sr.total, sr.npassed, sr.failed, sr.errored) == (2, 1, 1, 0)
     assert sr.stats["assertion_failures"] == 3
     assert sr.stats["sim_errors"] == 3
 
@@ -539,9 +542,10 @@ def test_suite_with_an_assertion_only_failure(tmpdir):
     assert cases["ok"]["sim_errors"] == 0
 
     root = ET.parse(os.path.join(str(tmpdir), "junit.xml")).getroot()
-    fail = root.find("testcase[@name='bad']/failure")
-    assert "assertions=3" in fail.get("message")
+    fail = root.find(".//testcase[@name='bad']/failure")
     assert "REQ_KNOWN" in fail.get("message")
+    # the failing checks are the failure's text
+    assert "check assertions: fail (assertion_failures=3" in fail.text
 
     with open(os.path.join(str(tmpdir), "ctrf.json")) as fp:
         tests = {t["name"]: t for t in json.load(fp)["results"]["tests"]}

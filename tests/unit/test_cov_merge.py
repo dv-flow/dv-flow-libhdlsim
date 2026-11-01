@@ -75,6 +75,31 @@ def test_collect_dedups_and_keeps_format():
     ]
 
 
+def test_collect_from_a_std_result_tree():
+    """Through a std.Result tree (what a `tests` root outputs): every case's
+    database, each tagged with the result it came from."""
+    def case(name, rd, seed):
+        return {"type": "hdlsim.TestResult", "name": name, "status": "pass",
+                "checks": [], "children": [], "metrics": {}, "seed": seed,
+                "testname": name + "_test",
+                "artifacts": [{"filetype": "simCovDb", "basedir": rd, "files": ["coverage.dat"],
+                               "attributes": ["role=cov", "format=vlt-dat"]},
+                              {"filetype": "simLog", "basedir": rd, "files": ["sim.log"],
+                               "attributes": ["role=log"]}]}
+    suite = {"type": "std.SuiteResult", "name": "uvm", "status": "pass", "checks": [],
+             "metrics": {}, "artifacts": [],
+             "children": [case("a", "/r/a", 3), case("b", "/r/b", 0)]}
+    run = {"type": "std.TestRunResult", "name": "tests", "status": "pass", "checks": [],
+           "metrics": {}, "artifacts": [], "children": [suite]}
+    srcs = cov_merge.collect_cov_sources([run, _db("/m", "coverage.dat", "vlt-dat")])
+    assert [(p, f) for p, f, _ in srcs] == [("/r/a/coverage.dat", "vlt-dat"),
+                                           ("/r/b/coverage.dat", "vlt-dat"),
+                                           ("/m/coverage.dat", "vlt-dat")]
+    assert srcs[0][2] == {"result_path": "tests/uvm/a", "testname": "a_test", "seed": "3"}
+    assert srcs[1][2] == {"result_path": "tests/uvm/b", "testname": "b_test"}
+    assert srcs[2][2] == {}
+
+
 #---------------------------------------------------------------------------
 # The merge task, driven directly with a stand-in task context
 #---------------------------------------------------------------------------

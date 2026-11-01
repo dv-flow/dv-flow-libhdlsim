@@ -857,7 +857,7 @@ def test_suite_rollup(tmpdir, sim):
 
     sr = next(it for it in report.output.output
               if getattr(it, "type", None) == "hdlsim.SuiteResult")
-    assert sr.total == 2 and sr.passed == 2
+    assert sr.total == 2 and sr.npassed == 2 and sr.passed is True
     assert sr.stats["cov_line_pct_max"] > 0
     assert "cov_line_covered" not in sr.stats
     dbs = []

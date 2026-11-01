@@ -329,6 +329,13 @@ async def SimProfReport(ctxt, input) -> TaskDataResult:
     for line in text.splitlines()[:1]:
         ctxt.info(line)
 
+    res = ctxt.mkDataItem(
+        "hdlsim.SimProfReportResult",
+        runs=report["runs"],
+        unprofiled=report["unprofiled"],
+        time=dict(report.get("time") or {}),
+        mem=dict(report.get("mem") or {}))
+    _as_result(res, input, report, text)
     return TaskDataResult(
         status=0,
         markers=markers,
@@ -336,10 +343,25 @@ async def SimProfReport(ctxt, input) -> TaskDataResult:
             FileSet(src=input.name, filetype="simProfReport",
                     basedir=input.rundir, files=[REPORT_TXT, REPORT_JSON],
                     attributes=["role=prof-report"]),
-            ctxt.mkDataItem(
-                "hdlsim.SimProfReportResult",
-                runs=report["runs"],
-                unprofiled=report["unprofiled"],
-                time=dict(report.get("time") or {}),
-                mem=dict(report.get("mem") or {})),
+            res,
         ])
+
+
+def _as_result(res, input, report, text):
+    """The std.Result side of a SimProfReportResult: the report files as
+    artifacts, the run counts and CPU total as metrics."""
+    from dv_flow.mgr.results import api as R
+    res.name = "profile"
+    res.task = input.name
+    res.rundir = input.rundir
+    res.metrics = {"runs": R.metric(report["runs"], "", "none", "Profiled runs"),
+                   "unprofiled": R.metric(report["unprofiled"], "", "lower", "Unprofiled runs")}
+    cpu = (report.get("time") or {}).get("cpu_s")
+    if isinstance(cpu, (int, float)) and not isinstance(cpu, bool):
+        res.metrics["cpu_total_s"] = R.metric(cpu, name="cpu_total_s")
+    res.artifacts = [R.artifact(None, os.path.join(input.rundir, REPORT_TXT), role="report",
+                                filetype="simProfReport", label="Profile"),
+                     R.artifact(None, os.path.join(input.rundir, REPORT_JSON), role="data",
+                                filetype="simProfReport")]
+    R.finish(res)
+    res.msg = (text.splitlines() or [""])[0].strip()

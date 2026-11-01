@@ -19,8 +19,10 @@
 """SimCovMerge: merge the coverage databases of a set of runs into one.
 
 The databases are found in the task's inputs: the `simCovDb` artifacts of
-SimRunResult / TestResult items, of the TestResults inside a SuiteResult, and
-bare `simCovDb` FileSets (eg an earlier merge's output, so merges compose).
+any Result tree (TestResult, SuiteResult, a run's TestRunResult -- reached
+through dv-flow-mgr's `results.api.artifacts`, so each arrives with its
+test's identity), of SimRunResult items, and bare `simCovDb` FileSets (eg an
+earlier merge's output, so merges compose).
 Only databases of the backend's `format=` are merged; any other is skipped
 with a warning.
 
@@ -45,8 +47,18 @@ def _get(obj : Any, name : str, default=None):
 
 
 def _artifacts_of(item) -> List[Any]:
-    """The artifacts of one input item that could hold coverage databases."""
+    """The artifacts of one input item that could hold coverage databases.
+    A Result (a TestResult, a SuiteResult, any std.Result tree) is walked by
+    dv-flow-mgr's `results.api.artifacts`, which also tags each database with
+    the result it came from; a SimRunResult and a bare simCovDb FileSet are
+    read directly."""
+    from dv_flow.mgr.results.collect import is_result
+    if is_result(item):
+        from dv_flow.mgr.results.api import artifacts
+        return artifacts([item], filetype="simCovDb")
     t = _get(item, "type")
+    # A SimRunResult, or a TestResult/SuiteResult from an older producer that
+    # carries none of the std.Result fields
     if t in ("hdlsim.SimRunResult", "hdlsim.TestResult"):
         return list(_get(item, "artifacts") or [])
     if t == "hdlsim.SuiteResult":
@@ -62,6 +74,12 @@ def _artifacts_of(item) -> List[Any]:
 def collect_cov_dbs(inputs) -> List[Tuple[str, str]]:
     """(path, format) of every coverage database in `inputs`, in input order,
     each path once."""
+    return [(p, fmt) for p, fmt, _ in collect_cov_sources(inputs)]
+
+
+def collect_cov_sources(inputs) -> List[Tuple[str, str, dict]]:
+    """(path, format, identity) of every coverage database in `inputs`;
+    identity is {result_path, testname, seed} when it came from a Result."""
     dbs = []
     seen = set()
     for item in inputs:
@@ -69,14 +87,18 @@ def collect_cov_dbs(inputs) -> List[Tuple[str, str]]:
             if _get(a, "filetype") != "simCovDb":
                 continue
             fmt = ""
+            ident = {}
             for attr in _get(a, "attributes") or []:
-                if attr.startswith("format="):
-                    fmt = attr[len("format="):]
+                k, sep, v = str(attr).partition("=")
+                if k == "format":
+                    fmt = v
+                elif k in ("result_path", "testname", "seed") and sep:
+                    ident[k] = v
             for f in _get(a, "files") or []:
                 path = os.path.join(_get(a, "basedir") or "", f)
                 if path not in seen:
                     seen.add(path)
-                    dbs.append((path, fmt))
+                    dbs.append((path, fmt, ident))
     return dbs
 
 
@@ -142,20 +164,41 @@ class CovMerger(object):
             stats = {}
         self._report(len(dbs), stats)
 
-        return TaskDataResult(
-            status=0,
-            markers=self.markers,
-            output=[
-                FileSet(src=input.name, filetype="simCovDb",
-                        basedir=input.rundir, files=[self.db_name],
-                        attributes=["role=cov", "format=%s" % self.format]),
-                self.ctxt.mkDataItem(
-                    "hdlsim.SimCovMergeResult",
-                    sim=runner.sim_name,
-                    format=self.format,
-                    inputs=list(dbs),
-                    stats=dict(stats)),
-            ])
+        db = FileSet(src=input.name, filetype="simCovDb",
+                     basedir=input.rundir, files=[self.db_name],
+                     attributes=["role=cov", "format=%s" % self.format])
+        res = self.ctxt.mkDataItem(
+            "hdlsim.SimCovMergeResult",
+            sim=runner.sim_name,
+            format=self.format,
+            inputs=list(dbs),
+            stats=dict(stats))
+        self._as_result(res, input, db, stats, len(dbs), runner.sim_name)
+        return TaskDataResult(status=0, markers=self.markers, output=[db, res])
+
+    def _as_result(self, res, input, db, stats, n, sim):
+        """Fill the std.Result side: the merged percentages as metrics, an
+        optional coverage goal as a check, the database and log as artifacts."""
+        from dv_flow.mgr.results import api as R
+        res.name = "coverage"
+        res.task = input.name
+        res.rundir = input.rundir
+        res.attrs = {"sim": sim, "format": self.format, "inputs": n}
+        res.metrics = {k: R.metric(v, name=k) for k, v in stats.items()
+                       if k.startswith("cov_") and k.endswith("_pct")
+                       and isinstance(v, (int, float)) and not isinstance(v, bool)}
+        params = getattr(input, "params", None)
+        goal = float(getattr(params, "goal", 0) or 0)
+        metric = getattr(params, "goal_metric", "") or "cov_line_pct"
+        if goal > 0:
+            res.checks = [R.eval_check(res.metrics, "coverage_goal", metric, ">=", goal)]
+        log = os.path.join(input.rundir, "merge.log")
+        res.artifacts = [db] + ([R.artifact(None, log, role="log", filetype="covMergeLog")]
+                                if os.path.isfile(log) else [])
+        R.finish(res)
+        if res.status == "pass":
+            pcts = ", ".join("%s %.1f%%" % (k[4:-4], m["value"]) for k, m in res.metrics.items())
+            res.msg = "merged %d database(s)%s" % (n, (": " + pcts) if pcts else "")
 
     def _report(self, n : int, stats : dict):
         pcts = ["%s=%.2f%%" % (k, stats["cov_%s_pct" % k]) for k in cov.KINDS

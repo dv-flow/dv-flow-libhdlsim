@@ -63,7 +63,8 @@ def test_suite_result_roundtrip(tmpdir):
     tr = b.mkDataItem("hdlsim.TestResult", name="c0", passed=False,
                       status="fail", errors=2)
     sr = b.mkDataItem("hdlsim.SuiteResult",
-                      total=3, passed=2, failed=1, errored=0, results=[tr])
+                      total=3, npassed=2, failed=1, errored=0, results=[tr])
+    assert isinstance(sr.passed, bool)
     d = json.loads(json.dumps(sr.model_dump(mode="json")))
     assert d["total"] == 3
     assert d["failed"] == 1

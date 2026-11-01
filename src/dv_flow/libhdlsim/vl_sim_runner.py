@@ -416,7 +416,9 @@ class VLSimRunner(object):
     def _artifact_spec(self) -> Dict[str, Tuple]:
         """Map artifact filetype -> (glob patterns, role[, extra attributes]).
 
-        The FileSet gets `role=<role>` first, then any extra attributes. This
+        The FileSet gets `role=<role>` first (the std role vocabulary: log,
+        waves, cov, data; profiling artifacts carry prof-*), then any extra
+        attributes. This
         base spec is the Verilator layout (sim.log, VCD/FST traces,
         coverage.dat). Other backends override to name their own files.
 
@@ -433,8 +435,8 @@ class VLSimRunner(object):
         """
         return {
             "simLog":   (["sim.log"],                   "log"),
-            "simStats": ([sim_stats.STATS_FILE],        "stats"),
-            "simTrace": (["*.vcd", "*.fst", "waves.*"], "trace"),
+            "simStats": ([sim_stats.STATS_FILE],        "data"),
+            "simTrace": (["*.vcd", "*.fst", "waves.*"], "waves"),
             "simCovDb": (["coverage.dat"],              "cov",
                          ["format=%s" % cov.FORMAT_VLT_DAT]),
             "simProfSummary": ([prof.SUMMARY_FILE],     "prof-summary"),

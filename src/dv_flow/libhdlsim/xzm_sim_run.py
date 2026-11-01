@@ -216,7 +216,7 @@ class SimRunner(VLSimRunner):
 
     def _artifact_spec(self) -> Dict[str, Tuple]:
         spec = super()._artifact_spec()
-        spec["simTrace"] = (["sim.fst", "*.vcd", "*.fst"], "trace")
+        spec["simTrace"] = (["sim.fst", "*.vcd", "*.fst"], "waves")
         spec["simCovDb"] = ([COV_DB], "cov",
                             ["format=%s" % cov.FORMAT_XEZIM_JSON])
         return spec

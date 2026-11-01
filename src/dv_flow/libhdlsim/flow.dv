@@ -562,6 +562,9 @@ package:
     produces:
     - type: hdlsim.SuiteResult
     - type: std.FileSet
+      filetype: simReportJson
+      doc: report.json (superseded by the run record, results.json; kept for one release)
+    - type: std.FileSet
       filetype: junitXml
     - type: std.FileSet
       filetype: ctrfJson
@@ -569,7 +572,12 @@ package:
     doc: |
       SimSuiteReport consumes every TestResult produced by a suite's cases (a
       matrix task's output aggregates all body cells) and emits a single
-      SuiteResult with pass/fail/error counts. Its task status is nonzero iff
+      SuiteResult (a `std.SuiteResult`) with pass/fail/error counts. Its
+      `children` follow the suite tree when the cases are grouped by
+      `std.TestSuite` collectors (which emit `std.SuiteResult`s); the cases
+      are counted flat either way. junit.xml and ctrf.json are rendered by
+      dv-flow-mgr's std renderers; report.json is superseded by the run
+      record. Its task status is nonzero iff
       any case did not pass -- that status is the suite's CI gate. Individual
       failing cases still run and are reported (they do not abort the suite),
       because each SimCase runs in `mode: test` and its check returns success.
@@ -582,6 +590,9 @@ package:
     pytask: dv_flow.libhdlsim.sim_check.SimSuiteReport
     consumes:
     - type: hdlsim.TestResult
+    # The `std.TestSuite` collectors' roll-ups, so the SuiteResult's
+    # children keep the suite tree (cases are still counted flat).
+    - type: std.SuiteResult
     uptodate: false
     with:
       # A case's short name lives in the `name` field of a suite matrix cell,
@@ -608,8 +619,10 @@ package:
 
   - export: SimSuiteInfo
     uses: std.TestInfo
-    # Writes tests-info.json for scripted use; emits no data item.
-    produces: []
+    # Writes tests-info.json for scripted use, and a std.TaskResult with it
+    # as a `report` artifact (the run record's root).
+    produces:
+    - type: std.TaskResult
     desc: Report the cases and DUT views a SimSuiteReport root offers
     doc: |
       The introspection companion to `SimSuiteReport`: it lists what `--tests`
@@ -658,9 +671,22 @@ package:
     - type: hdlsim.SimRunResult
     - type: hdlsim.TestResult
     - type: hdlsim.SuiteResult
+    - type: std.SuiteResult
+    - type: std.TestRunResult
     - filetype: simCovDb
     uptodate: false
     with:
+      goal:
+        type: float
+        value: 0.0
+        doc: |
+          Coverage goal, in percent. 0 (the default) checks nothing; above 0
+          the result gets a `coverage_goal` check (`goal_metric >= goal`), which
+          fails the coverage result (not the task) when the goal is missed.
+      goal_metric:
+        type: str
+        value: cov_line_pct
+        doc: The merged metric the goal applies to (cov_<kind>_pct)
       sim:
         doc: Simulator backend selector (see package sim); reads hdlsim.sim (CLI / set / with)
         type: str
@@ -1113,7 +1139,9 @@ package:
   #------------------------------------------------------------------
   - name: SimRunResult
     doc: |
-      Raw outcome of a single SimRun. `status` is the simulator process exit
+      Raw outcome of a single SimRun. An intermediate item, not a verdict, so
+      it is deliberately NOT a `std.Result`: the Check task turns it into a
+      TestResult. `status` is the simulator process exit
       code (NOT the verdict -- a UVM $finish exits 0 with UVM_ERROR>0). In
       `mode: test` the SimRun task does not fail on nonzero `status`; the
       verdict is decided downstream by a Check task reading `artifacts`.
@@ -1192,33 +1220,22 @@ package:
         type: list
 
   - name: TestResult
+    uses: std.TestResult
     doc: |
-      Interpreted per-case verdict emitted by SimCheck/SimUVMCheck. `passed`
-      is the authoritative pass/fail; `errors`/`warnings`/`fatals` carry the
-      parsed UVM severity tallies and `sim_errors`/`sim_fatals`/
-      `assertion_failures` the simulator's own diagnostics; `artifacts` are
-      forwarded from the SimRunResult.
+      Interpreted per-case verdict emitted by SimCheck/SimUVMCheck/SimUVMCase.
+      A `std.TestResult` (so a `std.Result`): `status` is the verdict and the
+      named `checks` say why (uvm_errors, uvm_fatals, sim_errors, sim_fatals,
+      assertions, sim_exit, test_done); `msg` is the first error; `metrics`
+      hold the counts and the run's measurements (walltime_s, simtime_s,
+      maxrss_mb, cov_*_pct); `diagnostics` are std Diagnostic maps whose
+      `loc` points into the log (`src_loc` at the source line); `artifacts`
+      are forwarded from the SimRunResult with roles log / waves / cov / data.
+      The fields below are the hdlsim extras, kept for existing readers.
     with:
-      name:
-        doc: Case name (matrix cell / SimCase instance name)
-        type: str
-        value: ""
-      testname:
-        doc: Test identity (e.g. UVM_TESTNAME) that was run
-        type: str
-        value: ""
       sim:
         doc: Simulator backend that ran the case
         type: str
         value: ""
-      status:
-        doc: Verdict status label ("pass" / "fail" / "error" / "timeout")
-        type: str
-        value: ""
-      passed:
-        doc: Authoritative pass/fail verdict
-        type: bool
-        value: false
       run_status:
         doc: Underlying simulator process exit code (from SimRunResult.status)
         type: int
@@ -1252,18 +1269,6 @@ package:
           subset, not an additional count.
         type: int
         value: 0
-      diagnostics:
-        doc: |
-          The first simulator errors/fatals in the log (at most 10), each a
-          map: severity, category (assertion | check | tool), message,
-          log_line, and when known code, file, line, hier and time. Explains a
-          failure the UVM counts don't show; the full log is the simLog
-          artifact.
-        type: list
-      seed:
-        doc: Simulation seed (0 when not captured; `runinfo.seed` is the sparse form)
-        type: int
-        value: 0
       walltime_s:
         doc: Wall-clock seconds spent in the simulator run
         type: float
@@ -1271,40 +1276,27 @@ package:
       stats:
         doc: |
           Measurements forwarded from SimRunResult.stats, with the log-derived
-          tallies (errors/warnings/fatals/infos, sim_errors/sim_fatals/
-          assertion_failures) added by the Check task. Sparse:
-          an absent key was not measured. See SimRunResult.stats for the key set.
+          tallies added by the Check task. Superseded by `metrics`; kept for one
+          release. Sparse: an absent key was not measured.
         type: map
       runinfo:
         doc: Provenance forwarded from SimRunResult.runinfo (see that field)
         type: map
-      artifacts:
-        doc: Artifact FileSets forwarded from SimRunResult (simLog / simStats / simTrace / simCovDb)
-        type: list
 
   - name: SuiteResult
+    uses: std.SuiteResult
     doc: |
-      Roll-up over a suite's TestResults, emitted by SimSuiteReport. The
-      report task's status is nonzero iff `failed`/`errored` > 0 (the CI gate).
+      Roll-up over a suite's TestResults, emitted by SimSuiteReport. A
+      `std.SuiteResult`: `children` are the cases, `passed` is a bool, and the
+      counts are `counts.pass`/`fail`/`error` (plus `total`/`failed`/`errored`).
+      The report task's status is nonzero iff `failed`/`errored` > 0 (the CI gate).
     with:
-      total:
-        doc: Total number of cases in the suite
-        type: int
-        value: 0
-      passed:
-        doc: Number of cases that passed
-        type: int
-        value: 0
-      failed:
-        doc: Number of cases that failed (verdict fail)
-        type: int
-        value: 0
-      errored:
-        doc: Number of cases that errored/timed out (no clean verdict)
+      npassed:
+        doc: Number of cases that passed. Alias of `counts.pass`, kept for one release (`passed` is now a bool).
         type: int
         value: 0
       results:
-        doc: The per-case TestResult items in the suite
+        doc: The per-case TestResult items (same as `children`; kept for one release)
         type: list
       stats:
         doc: |
@@ -1316,8 +1308,12 @@ package:
         type: map
 
   - name: SimCovMergeResult
+    uses: std.Result
     doc: |
       What SimCovMerge merged, emitted alongside the merged simCovDb FileSet.
+      A `std.Result`: `metrics` are the merged `cov_<kind>_pct`, the merged
+      database is a `role=cov` artifact (with merge.log as the `log`), and
+      `goal` > 0 adds a `coverage_goal` check (`<goal_metric> >= goal`).
     with:
       sim:
         doc: Simulator whose merge utility ran
@@ -1338,7 +1334,10 @@ package:
         type: map
 
   - name: SimProfReportResult
+    uses: std.Result
     doc: |
+      A `std.Result` (status pass; the report files are `role=report`
+      artifacts, the run counts and the CPU total are `metrics`).
       What SimProfReport found, emitted alongside its simProfReport FileSet.
       `time` and `mem` are the report's per-mode sections (see
       prof_report.json), empty when no run was profiled in that mode.

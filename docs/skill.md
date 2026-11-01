@@ -435,13 +435,20 @@ Results:
   exit code of 0. Warnings never fail a case.
 - SimUVMCheck: clean UVM summary + no simulator errors + exit 0 = pass; clean
   log with a nonzero exit = `error`.
-- `TestResult`: `errors`/`warnings`/`fatals` are UVM tallies;
-  `sim_errors`/`sim_fatals`/`assertion_failures` are the simulator's own
-  (`assertion_failures` is a subset); `diagnostics` lists the first 10 with
-  severity, category (assertion | check | tool), code, file, line, hier,
-  time, message.
-- To explain a failing case with `UVM_ERROR=0`, read `diagnostics[0]` or the
-  `first:` text in the SimSuiteReport line / junit.xml / ctrf.json.
+- `TestResult` is a `std.TestResult`: `status` is the verdict, `msg` the
+  first `UVM_ERROR` (else the first simulator diagnostic), and `checks` name
+  the rule that failed (`uvm_errors`, `uvm_fatals`, `sim_errors`,
+  `sim_fatals`, `assertions`, `sim_exit`, `test_done`). `diagnostics` are
+  std maps: `msg`, `category` (uvm | sva | sim | tool), `loc` `{path, line}`
+  in the sim log, `src_loc` `{path, line}` of the source, `code`, `hier`,
+  `time`. `errors`/`warnings`/`fatals` are UVM tallies;
+  `sim_errors`/`sim_fatals`/`assertion_failures` the simulator's own.
+- `SuiteResult` is a `std.SuiteResult`: cases in `children`, `passed` is a
+  bool, the pass count is `counts.pass` (and `npassed`).
+- To find out why a run failed, read the run record, not `report.json`:
+  `dfm show results --failures`, or `.summary.failures` in
+  `rundir/out/latest/results.json` -- each entry has the failing checks and
+  `log: {path, line}` at the `UVM_ERROR` line.
 
 ## Selecting a Simulator (abstract tasks)
 

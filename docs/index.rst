@@ -960,20 +960,95 @@ ivl        ``ERROR:``/``FATAL:``
 mti        ``** Error``/``** Fatal`` (``Assertion error``)
 =========  ===========================================================
 
-The ``TestResult`` keeps the UVM tallies in ``errors``/``warnings``/
-``fatals`` and counts the simulator's diagnostics separately:
-``sim_errors``, ``sim_fatals`` and ``assertion_failures`` (how many of those
-are assertion failures -- a subset, not an extra count). ``diagnostics``
-holds the first ten, each with severity, category (``assertion``, ``check``
-for an HDL severity task, ``tool`` for a simulator error), code, file, line,
-hierarchy, time and message. The counts are what the simulator printed: a
-simulator's own report limit can hide further failures.
+Result items
+------------
+
+The verdict items are ``std.Result`` types from dv-flow-mgr (see its
+*Run Results* reference), so the run record every ``dfm run`` writes
+(``rundir/out/<run-id>/results.json``) and ``dfm show results`` show them
+without knowing anything about simulators.
+
+``hdlsim.TestResult`` (``uses: std.TestResult``)
+    One case. ``status`` is the verdict above and ``msg`` its headline: the
+    first ``UVM_ERROR``/``UVM_FATAL`` (``UVM_ERROR x2: [MISCOMPARE] channel 0
+    ...``), else the first simulator diagnostic, else why there is no verdict
+    (``no $finish: the run did not complete``). The verdict table is recorded
+    as named ``checks`` (below), so a failure says which rule failed.
+``hdlsim.SuiteResult`` (``uses: std.SuiteResult``)
+    A ``SimSuiteReport`` roll-up. The cases are ``children``; ``status`` is the
+    worst case (``error`` with ``msg: no tests ran`` when the suite is empty);
+    ``passed`` is a **bool** like every Result, and the pass count is
+    ``counts.pass`` (and ``npassed``). ``total``/``failed``/``errored`` and
+    ``results`` (the same list as ``children``) are kept for one release.
+``hdlsim.SimRunResult``
+    Not a Result: it is the raw run, before a check decides the verdict.
+
+Checks, in this order (a generic ``SimCheck`` has no ``uvm_*`` or
+``test_done``):
+
+==============  ==================================  ==========================================
+check           metric                              fails when
+==============  ==================================  ==========================================
+``uvm_errors``  ``uvm_errors == 0``                 the UVM summary counts a ``UVM_ERROR``
+``uvm_fatals``  ``uvm_fatals == 0``                 ... a ``UVM_FATAL``
+``sim_errors``  ``sim_errors == 0``                 the simulator printed an error
+``sim_fatals``  ``sim_fatals == 0``                 ... a fatal
+``assertions``  ``assertion_failures == 0``         an assertion failed
+``sim_exit``    ``sim_exit == 0``                   nonzero exit (``error`` when nothing else
+                                                    explains the run)
+``test_done``   --                                  no UVM report summary (crash, ``$fatal``,
+                                                    no ``$finish``), or ``** TEST FAILED **``
+==============  ==================================  ==========================================
+
+No check is ever worse than the verdict, and every non-pass verdict has a
+non-pass check, so the checks and the status cannot disagree.
+
+``diagnostics`` are std Diagnostic maps: the first ``UVM_ERROR``/
+``UVM_FATAL`` lines (``category: uvm``, with the report ID as ``code``)
+and the simulator's own (``sva`` for an assertion, ``sim`` for an HDL
+severity task, ``tool`` for a simulator error), each with ``msg``, ``loc``
+(``{path, line}`` in the sim log), ``src_loc`` (the source file and line the
+message reports), ``hier`` and ``time``. ``counts`` has the true totals
+(``errors`` = UVM errors + simulator errors, ``fatals``, ``warnings``,
+``infos``); the counts are what the simulator printed, and a simulator's own
+report limit can hide further failures. The hdlsim fields stay:
+``errors``/``warnings``/``fatals`` are the UVM tallies and
+``sim_errors``/``sim_fatals``/``assertion_failures`` the simulator's
+(``assertion_failures`` is a subset, not an extra count).
+
+``metrics`` (units and directions from the std metric registry):
+
+=======================================  =====  ======  ===================================
+metric                                   unit   better  from
+=======================================  =====  ======  ===================================
+``uvm_errors``/``uvm_fatals``/                  lower   the UVM summary
+``uvm_warnings``
+``sim_errors``/``sim_fatals``/                  lower   the simulator's diagnostics
+``assertion_failures``
+``sim_exit``                                    none    the simulator's exit code
+``walltime_s``, ``cpu_total_s``          s      lower   ``stats``
+``maxrss_mb``, ``sim_mem_mb``            MB     lower   ``stats``
+``simtime_s``                            s      none    ``stats``
+``simtime``                              (as    none    ``stats.simtime`` (``608us``)
+                                         run)
+``cov_<kind>_pct``                       %      higher  ``stats``, when built with coverage
+=======================================  =====  ======  ===================================
+
+``stats`` keeps the full measurement map for one release.
+
+Artifacts carry the std roles: ``simLog`` is ``role=log``, ``simTrace``
+``role=waves`` (it was ``trace``), ``simStats`` ``role=data`` (it was
+``stats``), ``simCovDb`` ``role=cov``; the profiling artifacts keep
+``prof-summary``/``prof-report``. Readers select by ``filetype``, and the old
+role names are still accepted.
 
 ``SimSuiteReport`` totals the counts like any other stat, and its console
 summary, ``report.json``, ``junit.xml`` and ``ctrf.json`` give a failing
 case's counts and its first diagnostic -- the explanation when
-``UVM_ERROR`` is 0. A failing case is still data: its check task succeeds,
-the suite keeps running, and ``SimSuiteReport`` is the gate.
+``UVM_ERROR`` is 0. ``report.json`` is superseded by the run record
+(``results.json``). A failing case is still data: its check task succeeds,
+the suite keeps running, and ``SimSuiteReport`` is the gate; the run record
+counts that gate as accounted for by the ``SuiteResult``.
 
 A test that expects simulator errors has no way to declare them yet; it
 fails like any other.

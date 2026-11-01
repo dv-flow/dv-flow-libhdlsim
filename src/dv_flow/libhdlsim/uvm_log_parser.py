@@ -96,6 +96,42 @@ _FINISH_SIGNATURES = ("$finish", "Verilog $finish")
 # A UVM report line, for the no-summary count: "UVM_ERROR @ 10: ..."
 _UVM_LINE_RE = re.compile(r'^(?:#\s*)?\s*(UVM_ERROR|UVM_FATAL|UVM_WARNING)\b(?!\s*:\s*\d)')
 
+# The parts of a UVM report line:
+#   UVM_ERROR /path/sb.svh(120) @ 35115000: uvm_test_top.env.sb [MISCOMPARE] msg
+#   UVM_ERROR @ 10: reporter [ID] msg
+_UVM_PARTS_RE = re.compile(
+    r'^(?:#\s*)?\s*(?P<sev>UVM_ERROR|UVM_FATAL)\s+'
+    r'(?:(?P<file>[^\s()]+)\((?P<line>\d+)\)\s+)?'
+    r'(?:@\s*(?P<time>[^:]+?)\s*:\s*)?'
+    r'(?:(?P<hier>[^\s\[]+)\s+)?'
+    r'(?:\[(?P<id>[^\]]*)\]\s*)?'
+    r'(?P<msg>.*)$')
+
+# How many UVM_ERROR/UVM_FATAL lines are kept as diagnostics (the counts are
+# always exact).
+UVM_SAMPLE_MAX = 10
+
+
+def uvm_diag(line, log_line):
+    """A UVM_ERROR/UVM_FATAL report line as a diagnostic dict, in the same
+    shape as `sim_diag.Diag.to_dict()` (category "uvm")."""
+    m = _UVM_PARTS_RE.match(line.rstrip("\n"))
+    if m is None:
+        return None
+    d = {"severity": "fatal" if m.group("sev") == "UVM_FATAL" else "error",
+         "category": "uvm", "message": (m.group("msg") or "").strip(),
+         "log_line": log_line}
+    if m.group("id"):
+        d["code"] = m.group("id")
+    if m.group("file"):
+        d["file"] = m.group("file")
+        d["line"] = int(m.group("line"))
+    if m.group("hier"):
+        d["hier"] = m.group("hier")
+    if m.group("time"):
+        d["time"] = m.group("time").strip()
+    return d
+
 
 def _parse_summary(region):
     """Parse the severity tallies + explicit verdict from the summary region.
@@ -126,7 +162,9 @@ def _empty_result():
         "sim_fatals": 0,
         "assertion_failures": 0,
         "diagnostics": [],
+        "uvm_diagnostics": [],
         "first_failure": "",
+        "test_failed": False,
         "saw_summary": False,
         "saw_finish": False,
         "crash": False,
@@ -140,10 +178,11 @@ def _scan(path):
     diag = sim_diag.DiagScanner()
     summary = None          # lines after the last summary marker
     uvm = {"UVM_ERROR": 0, "UVM_FATAL": 0, "UVM_WARNING": 0}
+    uvm_diags = []
     saw_finish = crash = False
 
     with open(path, "r", errors="replace") as f:
-        for line in f:
+        for lineno, line in enumerate(f, 1):
             diag.line(line)
             if summary is not None and len(summary) < _SUMMARY_LINES:
                 summary.append(line)
@@ -153,12 +192,16 @@ def _scan(path):
             m = _UVM_LINE_RE.match(line)
             if m:
                 uvm[m.group(1)] += 1
+                if m.group(1) != "UVM_WARNING" and len(uvm_diags) < UVM_SAMPLE_MAX:
+                    d = uvm_diag(line, lineno)
+                    if d is not None:
+                        uvm_diags.append(d)
             if not crash and any(sig in line for sig in _CRASH_SIGNATURES):
                 crash = True
             if not saw_finish and any(sig in line for sig in _FINISH_SIGNATURES):
                 saw_finish = True
     diag.close()
-    return diag, summary, uvm, saw_finish, crash
+    return diag, summary, uvm, saw_finish, crash, uvm_diags
 
 
 def _fill_diag(res, diag):
@@ -177,8 +220,10 @@ def parse_uvm_log(path, run_status=None):
     ``errors``/``warnings``/``fatals``/``infos`` (int, UVM tallies),
     ``sim_errors``/``sim_fatals``/``assertion_failures`` (int, simulator
     diagnostics), ``diagnostics`` (a capped sample, as dicts),
-    ``first_failure`` (one line, or ""), ``saw_summary``, ``saw_finish``,
-    ``crash`` and ``scanned_whole_file`` (bool).
+    ``uvm_diagnostics`` (the first UVM_ERROR/UVM_FATAL lines, as dicts in
+    the same shape, category "uvm"), ``first_failure`` (one line, or ""),
+    ``test_failed`` (an explicit ``** TEST FAILED **``), ``saw_summary``,
+    ``saw_finish``, ``crash`` and ``scanned_whole_file`` (bool).
 
     `run_status` is the simulator's exit code when known: a nonzero exit with
     an otherwise clean log is not a pass.
@@ -189,10 +234,11 @@ def parse_uvm_log(path, run_status=None):
         res["status"] = "error"
         return res
 
-    diag, summary, uvm, saw_finish, crash = _scan(path)
+    diag, summary, uvm, saw_finish, crash, uvm_diags = _scan(path)
     res["scanned_whole_file"] = True
     res["saw_finish"] = saw_finish
     res["crash"] = crash
+    res["uvm_diagnostics"] = uvm_diags
     _fill_diag(res, diag)
 
     if summary is not None:
@@ -203,6 +249,7 @@ def parse_uvm_log(path, run_status=None):
         res["errors"] = counts["ERROR"]
         res["fatals"] = counts["FATAL"]
 
+        res["test_failed"] = verdict == "fail"
         uvm_failed = counts["ERROR"] > 0 or counts["FATAL"] > 0 or verdict == "fail"
         if uvm_failed or diag.failed:
             res["status"] = "fail"
@@ -247,7 +294,7 @@ def parse_sim_log(path, run_status=0):
     if not os.path.isfile(path):
         return res
 
-    diag, _summary, _uvm, saw_finish, crash = _scan(path)
+    diag, _summary, _uvm, saw_finish, crash, _uvm_diags = _scan(path)
     res["scanned_whole_file"] = True
     res["saw_finish"] = saw_finish
     res["crash"] = crash

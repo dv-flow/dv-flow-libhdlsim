@@ -47,7 +47,8 @@ def test_suite_tolerates_and_gates(tmpdir):
     sr = next(it for it in report.output.output
               if getattr(it, "type", None) == "hdlsim.SuiteResult")
     assert sr.total == 2
-    assert sr.passed == 1
+    assert sr.npassed == 1 and sr.counts["pass"] == 1
+    assert sr.passed is False and sr.status == "fail"
     assert sr.failed == 1
     assert len(sr.results) == 2
     # both cases present (distinct leaf tasks -> no compound collision)
@@ -113,6 +114,6 @@ def test_matrix_suite_tolerates_and_gates(tmpdir):
 
     sr = next(it for it in report.output.output
               if getattr(it, "type", None) == "hdlsim.SuiteResult")
-    assert (sr.total, sr.passed, sr.failed) == (2, 1, 1)
+    assert (sr.total, sr.npassed, sr.failed) == (2, 1, 1)
     assert sorted(r.name for r in sr.results) == \
         ["wb_dma_err_test", "wb_dma_sw_copy_test"]
