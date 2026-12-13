@@ -8,6 +8,8 @@ package:
     deps:
     - name: pytest
       src: pypi
+    - name: jsonschema   # tests/system/test_results_record.py validates results.json
+      src: pypi
     - name: svdep
       url: https://github.com/fvutils/svdep.git
       dep-set: default
