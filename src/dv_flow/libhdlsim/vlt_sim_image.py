@@ -83,7 +83,7 @@ class SimImageBuilder(VlSimImageBuilder):
 
         # Phase 1: verilator elaboration and C++ generation only (no link).
         # DPI lib flags are intentionally omitted here; they are injected via
-        # VM_USER_LDLIBS in the explicit make phase below so that the DPI
+        # USER_LDLIBS in the explicit make phase below so that the DPI
         # object file (V<top>__Dpi.o) can be listed as a direct link object
         # before the shared library, without relying on -Wl,-u workarounds.
         # --prof-cfuncs compiles and links with -pg, and make doesn't track
@@ -246,12 +246,12 @@ class SimImageBuilder(VlSimImageBuilder):
                 # shared library's undefined refs are checked, eliminating the
                 # need for -Wl,-u or --allow-shlib-undefined.
                 #
-                # It goes in VM_USER_LDFLAGS, which the link rule places
+                # It goes in USER_LDFLAGS, which the link rule places
                 # before the objects and __ALL.a: the stubs call the export
                 # implementations in V<top>__Dpi_Export__*.o, which the
                 # archive then supplies, and the archive's own copy of
                 # __Dpi.o is never pulled in (its symbols are already
-                # defined). Listed after the archive (in VM_USER_LDLIBS), the
+                # defined). Listed after the archive (in USER_LDLIBS), the
                 # export implementations go unresolved unless something else
                 # happens to reference them.
                 user_ldflags.append('V%s__Dpi.o' % top_module)
@@ -270,9 +270,18 @@ class SimImageBuilder(VlSimImageBuilder):
             # --export-dynamic is still needed so that Python extensions
             # loaded at runtime can resolve symbols back into the binary.
             user_ldlibs.append('-Wl,--export-dynamic')
-            make_cmd.append('VM_USER_LDLIBS=%s' % ' '.join(user_ldlibs))
-            if user_ldflags:
-                make_cmd.append('VM_USER_LDFLAGS=%s' % ' '.join(user_ldflags))
+            # USER_LDLIBS/USER_LDFLAGS, not VM_USER_*: verilated.mk adds these
+            # to the link, while V<top>.mk assigns the VM_USER_* ones itself
+            # (from -LDFLAGS, and the archive of a bundled constraint solver),
+            # and a command-line value would replace that. A command-line
+            # value also hides the environment's, so keep that one here.
+            make_env = env if env is not None else (self.ctxt.env or {})
+            for var, flags in (('USER_LDLIBS', user_ldlibs),
+                               ('USER_LDFLAGS', user_ldflags)):
+                if flags:
+                    inherited = make_env.get(var, '')
+                    make_cmd.append('%s=%s' % (
+                        var, ' '.join(flags + ([inherited] if inherited else []))))
 
         with open(os.path.join(input.rundir, "build.f"), "a") as fp:
             fp.write("\n# make phase:\n")
